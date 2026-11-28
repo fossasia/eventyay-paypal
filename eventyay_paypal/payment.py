@@ -38,7 +38,10 @@ from .utils import (
     paypal_connect_state,
     paypal_is_configured,
     paypal_payee_block,
+    paypal_reconciliation_data,
+    paypal_scalar_fields,
     safe_get,
+    shredded_paypal_info,
     uses_paypal_connect,
 )
 
@@ -759,31 +762,17 @@ class Paypal(BasePaymentProvider):
 
     def shred_payment_info(self, obj: OrderPayment | OrderRefund):
         if obj.info_data:
-            d = obj.info_data
-            purchase_units = d.get("purchase_units", [])
-            if purchase_units:
-                purchase_units[0] = {"payments": purchase_units[0].get("payments", {})}
-            new = {
-                "id": d.get("id"),
-                "payer": {"payer_info": {"email": "█"}},
-                "update_time": d.get("update_time"),
-                "purchase_units": purchase_units,
-                "_shredded": True,
-            }
-            obj.info = json.dumps(new)
+            obj.info = json.dumps(shredded_paypal_info(obj.info_data))
             obj.save(update_fields=["info"])
 
         for le in (
             obj.order.all_logentries().filter(action_type="eventyay.plugins.eventyay_paypal.event").exclude(data="")
         ):
-            d = le.parsed_data
-            if "resource" in d:
-                d["resource"] = {
-                    "id": d["resource"].get("id"),
-                    "sale_id": d["resource"].get("sale_id"),
-                    "parent_payment": d["resource"].get("parent_payment"),
-                }
-            le.data = json.dumps(d)
+            data = le.parsed_data
+            summary = paypal_scalar_fields(data, ("id", "event_type", "resource_type", "create_time"))
+            if isinstance(data, dict) and "resource" in data:
+                summary["resource"] = paypal_reconciliation_data(data["resource"])
+            le.data = json.dumps(summary)
             le.shredded = True
             le.save(update_fields=["data", "shredded"])
 

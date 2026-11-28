@@ -193,3 +193,35 @@ def build_paypal_auth_assertion(client_id: str, merchant_id: str | None) -> str:
     header = b64url({"alg": "none", "typ": "JWT"})
     body = b64url({"iss": client_id, "payer_id": merchant_id})
     return f"{header}.{body}."
+
+
+def paypal_scalar_fields(data, keys):
+    if not isinstance(data, dict):
+        return {}
+    return {key: data[key] for key in keys if isinstance(data.get(key), (str, int, float))}
+
+
+def paypal_reconciliation_data(data):
+    result = paypal_scalar_fields(data, ("id", "status", "update_time", "sale_id", "parent_payment"))
+    if isinstance(data, dict) and isinstance(data.get("amount"), dict):
+        result["amount"] = paypal_scalar_fields(data["amount"], ("value", "currency_code", "total", "currency"))
+    return result
+
+
+def shredded_paypal_info(data):
+    result = paypal_reconciliation_data(data)
+    result.update({"_shredded": True, "payer": {"payer_info": {"email": "█"}}, "purchase_units": []})
+    units = data.get("purchase_units") if isinstance(data, dict) else None
+    for unit in units if isinstance(units, list) else []:
+        if not isinstance(unit, dict):
+            continue
+        clean_unit = paypal_reconciliation_data(unit)
+        clean_unit["payments"] = {}
+        payments = unit.get("payments")
+        if isinstance(payments, dict):
+            for kind in ("captures", "authorizations", "refunds"):
+                records = payments.get(kind)
+                if isinstance(records, list):
+                    clean_unit["payments"][kind] = [paypal_reconciliation_data(row) for row in records]
+        result["purchase_units"].append(clean_unit)
+    return result
