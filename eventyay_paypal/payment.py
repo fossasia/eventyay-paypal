@@ -8,6 +8,7 @@ from decimal import Decimal
 from django import forms
 from django.contrib import messages
 from django.core import signing
+from django.db import transaction
 from django.http import HttpRequest
 from django.template.loader import get_template
 from django.urls import reverse
@@ -15,6 +16,7 @@ from django.utils.crypto import get_random_string
 from django.utils.timezone import now
 from django.utils.translation import gettext as __
 from django.utils.translation import gettext_lazy as _
+from django_scopes import scope
 from eventyay.base.decimal import round_decimal
 from eventyay.base.models import Event, Order, OrderPayment, OrderRefund, Quota
 from eventyay.base.payment import BasePaymentProvider, PaymentException
@@ -38,8 +40,7 @@ from .utils import (
     paypal_connect_state,
     paypal_is_configured,
     paypal_payee_block,
-    paypal_reconciliation_data,
-    paypal_scalar_fields,
+    paypal_webhook_summary,
     safe_get,
     shredded_paypal_info,
     uses_paypal_connect,
@@ -761,20 +762,17 @@ class Paypal(BasePaymentProvider):
             raise PaymentException(_("Refunding the amount via PayPal failed: {}").format(refund_reason))
 
     def shred_payment_info(self, obj: OrderPayment | OrderRefund):
-        if obj.info_data:
-            obj.info = json.dumps(shredded_paypal_info(obj.info_data))
-            obj.save(update_fields=["info"])
+        with scope(organizer=self.event.organizer, event=self.event), transaction.atomic():
+            if payment_info := obj.info_data:
+                obj.info = json.dumps(shredded_paypal_info(payment_info))
+                obj.save(update_fields=["info"])
 
-        for le in (
-            obj.order.all_logentries().filter(action_type="eventyay.plugins.eventyay_paypal.event").exclude(data="")
-        ):
-            data = le.parsed_data
-            summary = paypal_scalar_fields(data, ("id", "event_type", "resource_type", "create_time"))
-            if isinstance(data, dict) and "resource" in data:
-                summary["resource"] = paypal_reconciliation_data(data["resource"])
-            le.data = json.dumps(summary)
-            le.shredded = True
-            le.save(update_fields=["data", "shredded"])
+            for entry in (
+                obj.order.all_logentries().filter(action_type="eventyay.plugins.eventyay_paypal.event").exclude(data="")
+            ):
+                entry.data = json.dumps(paypal_webhook_summary(entry.parsed_data))
+                entry.shredded = True
+                entry.save(update_fields=["data", "shredded"])
 
     def render_invoice_text(self, order: Order, payment: OrderPayment) -> str:
         if order.status == Order.STATUS_PAID:

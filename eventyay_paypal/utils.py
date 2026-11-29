@@ -208,6 +208,13 @@ def paypal_reconciliation_data(data):
     return result
 
 
+def paypal_webhook_summary(data: object) -> dict:
+    summary = paypal_scalar_fields(data, ("id", "event_type", "resource_type", "create_time"))
+    if isinstance(data, dict) and "resource" in data:
+        summary["resource"] = paypal_reconciliation_data(data["resource"])
+    return summary
+
+
 def shredded_paypal_info(data):
     result = paypal_reconciliation_data(data)
     result.update({"_shredded": True, "payer": {"payer_info": {"email": "█"}}, "purchase_units": []})
